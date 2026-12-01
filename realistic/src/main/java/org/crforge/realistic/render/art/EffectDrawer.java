@@ -63,6 +63,7 @@ final class EffectDrawer {
   private final Affine2[] stack = new Affine2[MAX_DEPTH + 1];
   private final Affine2 local = new Affine2();
   private PolygonSpriteBatch batch;
+  private StateBatch state;
   private int currentBlend = -1;
   private float addR = -1, addG = -1, addB = -1;
 
@@ -83,14 +84,18 @@ final class EffectDrawer {
   /** Starts drawing into {@code batch}, which the caller has begun. */
   void begin(PolygonSpriteBatch batch) {
     this.batch = batch;
+    state = batch instanceof StateBatch u ? u : null;
     currentBlend = -1;
     addR = addG = addB = -1;
-    if (shader != null) batch.setShader(shader);
+    if (state != null) {
+      state.kind(StateBatch.KIND_ART);
+      state.gray(0f);
+    } else if (shader != null) batch.setShader(shader);
   }
 
   void end() {
     if (batch == null) return;
-    if (shader != null) batch.setShader(null);
+    if (state == null && shader != null) batch.setShader(null);
     setBlend(ScDrawer.BLEND_NORMAL);
     batch = null;
   }
@@ -101,6 +106,7 @@ final class EffectDrawer {
    */
   void draw(ScScene scene, int id, int frame, Affine2 transform, Color tint) {
     stack[0].set(transform);
+    if (state != null) state.place(stack[0]);
     drawObject(
         scene,
         id,
@@ -230,6 +236,11 @@ final class EffectDrawer {
     if (n < 3 || n > MAX_VERTS) return;
     Texture texture = cache.texture(scene, c.texture());
     float packed = Color.toFloatBits(Math.min(1, r) * a, Math.min(1, g) * a, Math.min(1, b) * a, a);
+    if (state != null) {
+      setBlend(blend);
+      setAdd(Math.min(1, ar), Math.min(1, ag), Math.min(1, ab));
+      if (state.shape(texture, c, m, packed)) return;
+    }
     float[] xy = c.xy();
     float[] uv = c.uv();
     for (int i = 0; i < n; i++) {
@@ -254,8 +265,12 @@ final class EffectDrawer {
   }
 
   private void setAdd(float r, float g, float b) {
-    if (shader == null) return;
+    if (shader == null && state == null) return;
     if (Math.abs(r - addR) < 0.004f && Math.abs(g - addG) < 0.004f && Math.abs(b - addB) < 0.004f) {
+      return;
+    }
+    if (state != null) {
+      state.add(addR = r, addG = g, addB = b);
       return;
     }
     batch.flush();

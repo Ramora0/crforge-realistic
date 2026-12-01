@@ -33,6 +33,7 @@ import org.crforge.realistic.render.art.BattleHud;
 import org.crforge.realistic.render.art.EffectLayer;
 import org.crforge.realistic.render.art.MatchEnd;
 import org.crforge.realistic.render.art.RealisticRenderer;
+import org.crforge.realistic.render.art.StateBatch;
 import org.crforge.realistic.server.Bot;
 import org.crforge.realistic.server.MatchOptions;
 import org.crforge.realistic.server.PhoneLayout;
@@ -389,6 +390,7 @@ public final class RealisticWindow extends ApplicationAdapter {
       float dy = shake == null ? 0 : shake[1] * ppdu;
       camera.position.set(w / 2f - dx, h / 2f - dy, 0);
       camera.update();
+      StateBatch.beginFrame(renderer.drawer().batch());
       renderer.drawer().batch().setProjectionMatrix(camera.combined);
       renderer.setEffectClock(seconds);
       arena.drawGround(renderer.drawer(), proj, view, current, previous, alpha);
@@ -406,6 +408,7 @@ public final class RealisticWindow extends ApplicationAdapter {
           matchEnd.hud(current), matchEnd.hud(previous), alpha, view, proj, w, h, camera.combined);
       float tickSeconds = (previous.tick() + (current.tick() - previous.tick()) * alpha) * 0.05f;
       matchEnd.draw(tickSeconds, w, h, renderer.drawer(), camera.combined);
+      StateBatch.endFrame(renderer.drawer().batch());
     }
 
     /** A press or a release at a point of the frame (0..1 across, 0..1 down). */

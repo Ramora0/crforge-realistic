@@ -115,3 +115,23 @@ tasks.register<JavaExec>("phoneRenderBench") {
     if (isMac) jvmArgs("-XstartOnFirstThread")
     systemProperty("crforge.gameTables", gameTables)
 }
+
+// Opt-in: the renderer's cost, state to pixels, and the pixels of its batch against the plain one's
+// (RenderBench). Needs the art cache, and a display but for its cpu mode; never part of check.
+tasks.register<JavaExec>("renderBench") {
+    group = "verification"
+    description = "Time the renderer and compare its batch's pixels (art cache, display)."
+    dependsOn(tasks.testClasses)
+    dependsOn(crforge.task(":tables:gameTables"))
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("org.crforge.realistic.render.art.RenderBench")
+    workingDir = rootProject.projectDir
+    if (isMac) jvmArgs("-XstartOnFirstThread")
+    // -Pcrforge.benchJfr=<file>: a flight recording of the run
+    (findProperty("crforge.benchJfr") as String?)?.let {
+        jvmArgs("-XX:StartFlightRecording=filename=$it,settings=profile,jdk.ExecutionSample#period=1ms")
+    }
+    systemProperty("crforge.gameTables", gameTables)
+    (findProperty("crforge.softQuality") as String?)?.let { systemProperty("crforge.soft.quality", it) }
+    (findProperty("crforge.softThreads") as String?)?.let { systemProperty("crforge.soft.threads", it) }
+}

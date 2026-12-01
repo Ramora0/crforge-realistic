@@ -29,6 +29,7 @@ import org.crforge.realistic.render.art.BattleSounds;
 import org.crforge.realistic.render.art.EffectLayer;
 import org.crforge.realistic.render.art.MatchEnd;
 import org.crforge.realistic.render.art.RealisticRenderer;
+import org.crforge.realistic.render.art.StateBatch;
 
 /**
  * One player's seat in a battle: that side's game view drawn with the game's art (the realistic
@@ -247,6 +248,7 @@ final class Seat implements Disposable {
     float dy = shake == null ? 0 : shake[1] * ppdu;
     camera.position.set(w / 2f - dx, h / 2f - dy, 0);
     camera.update();
+    StateBatch.beginFrame(renderer.drawer().batch());
     renderer.drawer().batch().setProjectionMatrix(camera.combined);
     renderer.setEffectClock(seconds);
     arena.drawGround(renderer.drawer(), proj, view, current, previous, alpha);
@@ -267,6 +269,7 @@ final class Seat implements Disposable {
         matchEnd.hud(current), matchEnd.hud(previous), alpha, view, proj, w, h, camera.combined);
     float tickSeconds = (previous.tick() + (current.tick() - previous.tick()) * alpha) * 0.05f;
     matchEnd.draw(tickSeconds, w, h, renderer.drawer(), camera.combined);
+    StateBatch.endFrame(renderer.drawer().batch());
     soundsOut.addAll(effects.drainSounds());
   }
 
@@ -378,6 +381,7 @@ final class Seat implements Disposable {
       OrthographicCamera camera, ShapeRenderer shapes, ShapeRenderer.ShapeType type) {
     shapeLen = 0;
     if (!rasterizing()) return;
+    StateBatch.sync(renderer.drawer().batch());
     Gdx.gl.glEnable(GL20.GL_BLEND);
     Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
     shapes.setProjectionMatrix(camera.combined);

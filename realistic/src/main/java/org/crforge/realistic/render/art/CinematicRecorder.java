@@ -12,6 +12,7 @@ import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
+import com.badlogic.gdx.graphics.g2d.PolygonSpriteBatch;
 import com.badlogic.gdx.graphics.glutils.FrameBuffer;
 import com.badlogic.gdx.utils.BufferUtils;
 import java.io.IOException;
@@ -70,6 +71,10 @@ public final class CinematicRecorder extends ApplicationAdapter {
   private float overtimeAt = -1;
   private int startLeftMs = -1;
   private FrameBuffer fbo;
+
+  /** The picture without a GPU ({@link SoftBatch}), in place of the frame buffer. */
+  private SoftFrame frame;
+
   private OrthographicCamera camera;
   private ReplayPlayer player;
   private ViewOrientation view;
@@ -100,6 +105,24 @@ public final class CinematicRecorder extends ApplicationAdapter {
 
   @Override
   public void create() {
+    setUp();
+    still = settings.out().toString().toLowerCase().endsWith(".png");
+    framesWanted = still ? 1 : Math.round(settings.seconds() * settings.fps());
+    pixels = BufferUtils.newByteBuffer(settings.width() * settings.height() * 4);
+    row = new byte[settings.width() * 4];
+    if (!still) startEncoder();
+    log.info(
+        "Recording {} frame(s) {}x{} at {} fps from {}s to {}",
+        framesWanted,
+        settings.width(),
+        settings.height(),
+        settings.fps(),
+        settings.fromSeconds(),
+        settings.out());
+  }
+
+  /** Readies the battle at its first frame and all that draws it, but nothing that writes it. */
+  void setUp() {
     cache =
         ArtCache.locate()
             .orElseThrow(
@@ -107,7 +130,13 @@ public final class CinematicRecorder extends ApplicationAdapter {
     renderer = new RealisticRenderer(cache);
     int w = settings.width();
     int h = settings.height();
-    fbo = new FrameBuffer(Pixmap.Format.RGBA8888, w, h, false);
+    if (batch() instanceof SoftBatch soft) {
+      frame = new SoftFrame(w, h);
+      soft.target(frame);
+      renderer.setDrawModels(false);
+    } else {
+      fbo = new FrameBuffer(Pixmap.Format.RGBA8888, w, h, false);
+    }
     camera = new OrthographicCamera(w, h);
     camera.setToOrtho(false, w, h);
     player = new ReplayPlayer(replay, tables);
@@ -166,19 +195,6 @@ public final class CinematicRecorder extends ApplicationAdapter {
     if (settings.fromSeconds() <= 0.01f) battleSounds.matchStart(arena.locationName(), soundOrigin);
     startLeftMs = current.overtime() ? -1 : Math.max(0, 180_000 - current.timeMs());
     previous = current;
-    still = settings.out().toString().toLowerCase().endsWith(".png");
-    framesWanted = still ? 1 : Math.round(settings.seconds() * settings.fps());
-    pixels = BufferUtils.newByteBuffer(w * h * 4);
-    row = new byte[w * 4];
-    if (!still) startEncoder();
-    log.info(
-        "Recording {} frame(s) {}x{} at {} fps from {}s to {}",
-        framesWanted,
-        w,
-        h,
-        settings.fps(),
-        settings.fromSeconds(),
-        settings.out());
   }
 
   private void startEncoder() {
@@ -227,28 +243,10 @@ public final class CinematicRecorder extends ApplicationAdapter {
     int perTick = Math.max(1, settings.fps() / TICKS_PER_SECOND);
     for (int batchFrames = 0; batchFrames < 8 && framesWritten < framesWanted; batchFrames++) {
       if (!still && subFrame == 0 && framesWritten > 0) {
-        previous = current;
-        if (outroTicks > 0 || !player.step()) {
-          // the battle is over: hold its last frame for a short outro, the clock running on so
-          // animations and effects (a falling king tower) play out
-          if (outroTicks >= OUTRO_TICKS) {
-            framesWanted = framesWritten;
-            break;
-          }
-          outroTicks++;
-          matchEnd.stopped();
-          current = matchEnd.update(later(current), view);
-        } else {
-          current = matchEnd.update(BattleAdapter.frame(player.getSession(), view::sideName), view);
+        if (!advance()) {
+          framesWanted = framesWritten;
+          break;
         }
-        renderer.setTickData(
-            BattleAdapter.attackTimers(player.getSession()),
-            BattleAdapter.projectileFlights(player.getSession()));
-        effects.update(current, previous, tables, view);
-        sounds.addAll(effects.drainSounds());
-        sounds.addAll(battleSounds.drain());
-        sounds.addAll(matchEnd.drainSounds());
-        if (current.overtime() && overtimeAt < 0) overtimeAt = current.tick() * 0.05f;
       }
       float alpha = still ? 1f : (subFrame + 1f) / perTick;
       drawFrame(alpha);
@@ -259,6 +257,57 @@ public final class CinematicRecorder extends ApplicationAdapter {
       }
     }
     if (framesWritten >= framesWanted) finish();
+  }
+
+  /** Steps the battle a tick and reads it; false once the outro is over. */
+  boolean advance() {
+    return read(step());
+  }
+
+  /** Steps the battle a tick; false when it is over. */
+  boolean step() {
+    previous = current;
+    return outroTicks == 0 && player.step();
+  }
+
+  /** Reads the battle's state after a step ({@code stepped}) or an outro tick, for the drawing. */
+  boolean read(boolean stepped) {
+    if (stepped) {
+      current = matchEnd.update(BattleAdapter.frame(player.getSession(), view::sideName), view);
+    } else {
+      // the battle is over: hold its last frame for a short outro, the clock running on so
+      // animations and effects (a falling king tower) play out
+      if (outroTicks >= OUTRO_TICKS) return false;
+      outroTicks++;
+      matchEnd.stopped();
+      current = matchEnd.update(later(current), view);
+    }
+    renderer.setTickData(
+        BattleAdapter.attackTimers(player.getSession()),
+        BattleAdapter.projectileFlights(player.getSession()));
+    effects.update(current, previous, tables, view);
+    sounds.addAll(effects.drainSounds());
+    sounds.addAll(battleSounds.drain());
+    sounds.addAll(matchEnd.drainSounds());
+    if (current.overtime() && overtimeAt < 0) overtimeAt = current.tick() * 0.05f;
+    return true;
+  }
+
+  PolygonSpriteBatch batch() {
+    return renderer.drawer().batch();
+  }
+
+  FrameBuffer target() {
+    return fbo;
+  }
+
+  /** Whether the 3D models are drawn, rather than their 2D stand-ins. */
+  void models(boolean on) {
+    renderer.setDrawModels(on);
+  }
+
+  SoftFrame frame() {
+    return frame;
   }
 
   /** The frame one tick later with nothing changed: the outro's clock. */
@@ -279,6 +328,21 @@ public final class CinematicRecorder extends ApplicationAdapter {
 
   private void drawFrame(float alpha) {
     fbo.begin();
+    drawScene(alpha);
+    pixels.clear();
+    Gdx.gl.glPixelStorei(GL20.GL_PACK_ALIGNMENT, 1);
+    Gdx.gl.glReadPixels(
+        0, 0, settings.width(), settings.height(), GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixels);
+    fbo.end();
+    if (still) {
+      writeStill();
+    } else {
+      writeVideoFrame();
+    }
+  }
+
+  /** Draws the frame at {@code alpha} between the last two ticks into the bound frame buffer. */
+  void drawScene(float alpha) {
     Gdx.gl.glClearColor(0.11f, 0.13f, 0.12f, 1f);
     Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
     Gdx.gl.glEnable(GL20.GL_BLEND);
@@ -290,9 +354,11 @@ public final class CinematicRecorder extends ApplicationAdapter {
     float dy = shake == null ? 0 : shake[1] * ppdu;
     camera.position.set(settings.width() / 2f - dx, settings.height() / 2f - dy, 0);
     camera.update();
-    renderer.drawer().batch().setProjectionMatrix(camera.combined);
+    StateBatch.beginFrame(batch());
+    batch().setProjectionMatrix(camera.combined);
     renderer.setEffectClock(seconds);
     arena.drawGround(renderer.drawer(), proj, view, current, previous, alpha);
+    if (batch() instanceof StateBatch b) b.endGround();
     renderer.drawer().begin();
     effects.drawBelow(renderer.drawer(), proj, view, seconds);
     renderer.drawer().end();
@@ -315,16 +381,7 @@ public final class CinematicRecorder extends ApplicationAdapter {
     float tickSeconds = (previous.tick() + (current.tick() - previous.tick()) * alpha) * 0.05f;
     matchEnd.draw(
         tickSeconds, settings.width(), settings.height(), renderer.drawer(), camera.combined);
-    pixels.clear();
-    Gdx.gl.glPixelStorei(GL20.GL_PACK_ALIGNMENT, 1);
-    Gdx.gl.glReadPixels(
-        0, 0, settings.width(), settings.height(), GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, pixels);
-    fbo.end();
-    if (still) {
-      writeStill();
-    } else {
-      writeVideoFrame();
-    }
+    StateBatch.endFrame(batch());
   }
 
   private void writeVideoFrame() {

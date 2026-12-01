@@ -217,7 +217,7 @@ public final class RealisticRenderer implements Disposable {
   }
 
   public RealisticRenderer(ArtCache cache) {
-    this(cache, new PolygonSpriteBatch(8000));
+    this(cache, UberBatch.create());
   }
 
   /**
@@ -374,6 +374,7 @@ public final class RealisticRenderer implements Disposable {
         @Override
         public void pause() {
           drawer.end();
+          StateBatch.sync(batch);
         }
 
         @Override

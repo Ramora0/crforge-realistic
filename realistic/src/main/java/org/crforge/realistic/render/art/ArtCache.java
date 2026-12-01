@@ -127,9 +127,11 @@ public final class ArtCache {
 
   /** The atlas of a scene, loaded on first use with mipmaps and premultiplied alpha. */
   public Texture texture(ScScene scene, int index) {
+    Texture loaded = scene.atlases[index];
+    if (loaded != null) return loaded;
     ScScene.TextureRef ref = scene.textures().get(index);
     Path png = scene.folder().resolve(ref.png());
-    return textures.computeIfAbsent(png, ArtCache::loadPremultiplied);
+    return scene.atlases[index] = textures.computeIfAbsent(png, ArtCache::loadPremultiplied);
   }
 
   /**
@@ -171,5 +173,6 @@ public final class ArtCache {
   public void dispose() {
     textures.values().forEach(Texture::dispose);
     textures.clear();
+    scenes.values().forEach(s -> s.ifPresent(scene -> java.util.Arrays.fill(scene.atlases, null)));
   }
 }

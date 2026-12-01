@@ -32,6 +32,10 @@ public final class ScDrawer {
   private static final int MAX_VERTS = 2048;
 
   private final PolygonSpriteBatch batch;
+
+  /** The batch when it carries the shading in its vertices, else null. */
+  private final StateBatch state;
+
   private final ArtCache cache;
   private final float[] verts = new float[MAX_VERTS * 5];
   private final short[] tris = new short[MAX_VERTS * 3];
@@ -56,6 +60,7 @@ public final class ScDrawer {
 
   public ScDrawer(PolygonSpriteBatch batch, ArtCache cache) {
     this.batch = batch;
+    this.state = batch instanceof StateBatch u ? u : null;
     this.cache = cache;
     for (int i = 0; i < stack.length; i++) stack[i] = new Affine2();
   }
@@ -71,6 +76,11 @@ public final class ScDrawer {
    * Call between draws; it flushes the batch.
    */
   public void setSilhouette(boolean on) {
+    if (state != null) {
+      silhouetteOn = on;
+      state.kind(on ? StateBatch.KIND_SILHOUETTE : StateBatch.KIND_ART);
+      return;
+    }
     if (on && silhouette == null) {
       String vertex =
           "attribute vec4 a_position; attribute vec4 a_color; attribute vec2 a_texCoord0;\n"
@@ -137,7 +147,11 @@ public final class ScDrawer {
       float offsetU,
       float offsetV) {
     setBlend(BLEND_NORMAL);
-    if (shader != null) {
+    if (state != null) {
+      // the one shader drawn with is the shadow mask's composite: a kind of the batch's own
+      if (shader != null) state.kind(StateBatch.KIND_MASK);
+      state.add(shader != null ? offsetU : 0f, shader != null ? offsetV : 0f, 0f);
+    } else if (shader != null) {
       batch.setShader(shader);
       shader.setUniformf("u_offset", offsetU, offsetV);
     } else if (!silhouetteOn && (curAddR != 0f || curAddG != 0f || curAddB != 0f)) {
@@ -152,7 +166,9 @@ public final class ScDrawer {
     };
     short[] t = {0, 1, 2, 0, 2, 3};
     batch.draw(texture, q, 0, 20, t, 0, 6);
-    if (shader != null) {
+    if (state != null) {
+      state.kind(silhouetteOn ? StateBatch.KIND_SILHOUETTE : StateBatch.KIND_ART);
+    } else if (shader != null) {
       batch.setShader(silhouetteOn ? silhouette : colorShader());
       curAddR = Float.NaN;
     }
@@ -160,7 +176,12 @@ public final class ScDrawer {
 
   /** Starts a batch of drawing (blend state reset). */
   public void begin() {
-    batch.setShader(silhouetteOn ? silhouette : colorShader());
+    if (state != null) {
+      state.kind(silhouetteOn ? StateBatch.KIND_SILHOUETTE : StateBatch.KIND_ART);
+      state.gray(0f);
+    } else {
+      batch.setShader(silhouetteOn ? silhouette : colorShader());
+    }
     curAddR = Float.NaN;
     batch.begin();
     currentBlend = -1;
@@ -177,6 +198,7 @@ public final class ScDrawer {
    */
   public void draw(ScScene scene, int id, int frame, Affine2 transform, Color tint) {
     stack[0].set(transform);
+    if (state != null) state.place(stack[0]);
     overrides = null;
     addR[0] = baseAddR;
     addG[0] = baseAddG;
@@ -204,6 +226,7 @@ public final class ScDrawer {
       Color tint,
       java.util.List<Override> childOverrides) {
     stack[0].set(transform);
+    if (state != null) state.place(stack[0]);
     overrides = childOverrides;
     addR[0] = baseAddR;
     addG[0] = baseAddG;
@@ -306,6 +329,12 @@ public final class ScDrawer {
     Texture texture = cache.texture(scene, c.texture());
     // premultiplied vertex colour
     float packed = Color.toFloatBits(r * a, g * a, b * a, a);
+    if (state != null) {
+      setBlend(blend);
+      if (silhouetteOn) state.add(0f, 0f, 0f);
+      else state.add(addR[depth], addG[depth], addB[depth]);
+      if (state.shape(texture, c, m, packed)) return;
+    }
     float[] xy = c.xy();
     float[] uv = c.uv();
     for (int i = 0; i < n; i++) {
@@ -325,7 +354,10 @@ public final class ScDrawer {
       tris[t++] = (short) (i + 2);
     }
     setBlend(blend);
-    if (!silhouetteOn
+    if (state != null) {
+      if (silhouetteOn) state.add(0f, 0f, 0f);
+      else state.add(addR[depth], addG[depth], addB[depth]);
+    } else if (!silhouetteOn
         && (addR[depth] != curAddR || addG[depth] != curAddG || addB[depth] != curAddB)) {
       batch.flush();
       curAddR = addR[depth];

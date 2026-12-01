@@ -30,7 +30,50 @@ public final class ScScene {
   public static final int IDENTITY = 0xFFFF;
 
   /** One draw command: a triangle strip of display-space points and their atlas coordinates. */
-  public record Command(int texture, float[] xy, float[] uv) {}
+  public static final class Command {
+    private static int count;
+
+    private final int texture;
+    private final float[] xy;
+    private final float[] uv;
+
+    /** Of its own among all commands read, and the middle and half the size of its points. */
+    final int id;
+
+    final float midX, midY, halfX, halfY;
+
+    public Command(int texture, float[] xy, float[] uv) {
+      this.texture = texture;
+      this.xy = xy;
+      this.uv = uv;
+      synchronized (Command.class) {
+        id = ++count;
+      }
+      float x0 = Float.MAX_VALUE, y0 = x0, x1 = -x0, y1 = -x0;
+      for (int i = 0; i + 1 < xy.length; i += 2) {
+        x0 = Math.min(x0, xy[i]);
+        x1 = Math.max(x1, xy[i]);
+        y0 = Math.min(y0, xy[i + 1]);
+        y1 = Math.max(y1, xy[i + 1]);
+      }
+      midX = (x0 + x1) / 2;
+      midY = (y0 + y1) / 2;
+      halfX = (x1 - x0) / 2;
+      halfY = (y1 - y0) / 2;
+    }
+
+    public int texture() {
+      return texture;
+    }
+
+    public float[] xy() {
+      return xy;
+    }
+
+    public float[] uv() {
+      return uv;
+    }
+  }
 
   /** A movie clip: children ids and, per frame, (child index, matrix, colour) triples. */
   public record Clip(
@@ -71,8 +114,15 @@ public final class ScScene {
   private final String file;
   private final List<TextureRef> textures;
   private final Map<String, Integer> exports;
-  private final Map<Integer, Command[]> shapes;
-  private final Map<Integer, Clip> clips;
+
+  /** By id: the walks look these up for every object they draw. */
+  private final Command[][] shapes;
+
+  private final Clip[] clips;
+
+  /** The atlases loaded so far, by index ({@link ArtCache#texture}). */
+  final com.badlogic.gdx.graphics.Texture[] atlases;
+
   private final List<Bank> banks;
 
   private ScScene(
@@ -87,9 +137,18 @@ public final class ScScene {
     this.file = file;
     this.textures = textures;
     this.exports = exports;
-    this.shapes = shapes;
-    this.clips = clips;
+    this.shapes = new Command[ids(shapes)][];
+    shapes.forEach((id, commands) -> this.shapes[id] = commands);
+    this.clips = new Clip[ids(clips)];
+    clips.forEach((id, clip) -> this.clips[id] = clip);
+    this.atlases = new com.badlogic.gdx.graphics.Texture[textures.size()];
     this.banks = banks;
+  }
+
+  private static int ids(Map<Integer, ?> byId) {
+    int most = -1;
+    for (int id : byId.keySet()) most = Math.max(most, id);
+    return most + 1;
   }
 
   public static ScScene read(Path json) {
@@ -204,11 +263,11 @@ public final class ScScene {
   }
 
   public Command[] shape(int id) {
-    return shapes.get(id);
+    return id >= 0 && id < shapes.length ? shapes[id] : null;
   }
 
   public Clip clip(int id) {
-    return clips.get(id);
+    return id >= 0 && id < clips.length ? clips[id] : null;
   }
 
   public Bank bank(int index) {
@@ -217,7 +276,7 @@ public final class ScScene {
 
   /** Frames of the object (1 for a shape). */
   public int frameCount(int id) {
-    Clip c = clips.get(id);
+    Clip c = clip(id);
     return c == null ? 1 : Math.max(1, c.frameCount());
   }
 }

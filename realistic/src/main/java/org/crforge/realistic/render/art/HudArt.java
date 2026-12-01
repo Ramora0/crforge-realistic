@@ -20,7 +20,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
@@ -99,11 +98,11 @@ final class HudArt implements Disposable {
           + "  gl_FragColor = c;\n"
           + "}\n";
 
-  /** What HudArt reads of a scene's JSON beyond {@link ScScene}: child names and text fields. */
-  private record SceneInfo(Map<Integer, String[]> names, java.util.Set<Integer> texts) {}
-
   private final ArtCache cache;
-  private final Map<String, SceneInfo> infos = new HashMap<>();
+
+  /** Each scene's text fields: what HudArt reads of its JSON beyond {@link ScScene}. */
+  private final Map<ScScene, java.util.BitSet> textFields = new java.util.IdentityHashMap<>();
+
   private final float[] verts = new float[MAX_VERTS * 5];
   private final short[] tris = new short[MAX_VERTS * 3];
   private final Affine2[] stack = new Affine2[MAX_DEPTH + 1];
@@ -112,6 +111,7 @@ final class HudArt implements Disposable {
   private final float[][] adds = new float[MAX_DEPTH + 1][3];
   private ShaderProgram shader;
   private PolygonSpriteBatch batch;
+  private StateBatch state;
   private float addR = -1, addG = -1, addB = -1;
   private float gray = -1;
   private int currentBlend = -1;
@@ -142,7 +142,10 @@ final class HudArt implements Disposable {
   /** Starts drawing on {@code batch} (which must not be drawing). */
   void begin(PolygonSpriteBatch batch, com.badlogic.gdx.math.Matrix4 projection) {
     this.batch = batch;
-    if (shader == null) {
+    state = batch instanceof StateBatch u ? u : null;
+    if (state != null) {
+      state.kind(StateBatch.KIND_HUD);
+    } else if (shader == null) {
       ShaderProgram.pedantic = false;
       shader = new ShaderProgram(VERTEX, FRAGMENT);
       if (!shader.isCompiled()) {
@@ -152,7 +155,7 @@ final class HudArt implements Disposable {
       }
     }
     batch.setProjectionMatrix(projection);
-    if (shader != null) batch.setShader(shader);
+    if (state == null && shader != null) batch.setShader(shader);
     batch.begin();
     currentBlend = -1;
     addR = addG = addB = -1;
@@ -164,7 +167,7 @@ final class HudArt implements Disposable {
 
   void end() {
     batch.end();
-    batch.setShader(null);
+    if (state == null) batch.setShader(null);
     batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA);
   }
 
@@ -177,9 +180,13 @@ final class HudArt implements Disposable {
    * changed again; {@link #begin} resets it to 0.
    */
   void setGray(float amount) {
-    if (shader == null) return;
+    if (shader == null && state == null) return;
     amount = Math.max(0f, Math.min(1f, amount));
     if (amount == gray) return;
+    if (state != null) {
+      state.gray(gray = amount);
+      return;
+    }
     batch.flush();
     gray = amount;
     shader.setUniformf("u_gray", amount);
@@ -194,9 +201,10 @@ final class HudArt implements Disposable {
     }
   }
 
-  /** The child names of the clips of a scene, read once from its JSON. */
+  /** The child names of a clip of a scene, or null for another object. */
   String[] names(ScScene scene, int clipId) {
-    return info(scene).names().get(clipId);
+    ScScene.Clip clip = scene.clip(clipId);
+    return clip == null ? null : clip.names();
   }
 
   /**
@@ -206,68 +214,55 @@ final class HudArt implements Disposable {
    * the third ends it. False for every id of a scene whose text fields are not listed.
    */
   private boolean isModifier(ScScene scene, int id) {
-    java.util.Set<Integer> texts = info(scene).texts();
-    return !texts.isEmpty()
-        && !texts.contains(id)
-        && scene.shape(id) == null
-        && scene.clip(id) == null;
+    if (scene.shape(id) != null || scene.clip(id) != null) return false;
+    java.util.BitSet texts = texts(scene);
+    return !texts.isEmpty() && !texts.get(id);
   }
 
-  private SceneInfo info(ScScene scene) {
-    return infos.computeIfAbsent(scene.folder().resolve(scene.file()).toString(), k -> read(scene));
+  private ScScene lastScene;
+  private java.util.BitSet lastTexts;
+
+  private java.util.BitSet texts(ScScene scene) {
+    if (scene == lastScene) return lastTexts;
+    lastTexts = textFields.computeIfAbsent(scene, this::read);
+    lastScene = scene;
+    return lastTexts;
   }
 
-  private SceneInfo read(ScScene scene) {
-    Map<Integer, String[]> out = new HashMap<>();
-    java.util.Set<Integer> texts = new java.util.HashSet<>();
+  /** The ids of the scene's text fields, read once from its JSON. */
+  private java.util.BitSet read(ScScene scene) {
+    java.util.BitSet texts = new java.util.BitSet();
     String stem = scene.file();
     int slash = stem.lastIndexOf('/');
     if (slash >= 0) stem = stem.substring(slash + 1);
     if (stem.endsWith(".sc")) stem = stem.substring(0, stem.length() - 3);
     Path json = scene.folder().resolve(stem + ".json");
-    if (!Files.isRegularFile(json)) return new SceneInfo(out, texts);
+    if (!Files.isRegularFile(json)) return texts;
     try (JsonParser p = new JsonFactory().createParser(json.toFile())) {
-      if (p.nextToken() != JsonToken.START_OBJECT) return new SceneInfo(out, texts);
+      if (p.nextToken() != JsonToken.START_OBJECT) return texts;
       while (p.nextToken() == JsonToken.FIELD_NAME) {
         String field = p.currentName();
         p.nextToken();
         if ("text".equals(field) && p.currentToken() == JsonToken.START_ARRAY) {
           while (p.nextToken() != JsonToken.END_ARRAY) {
-            if (p.currentToken() == JsonToken.VALUE_NUMBER_INT) texts.add(p.getIntValue());
+            if (p.currentToken() == JsonToken.VALUE_NUMBER_INT) texts.set(p.getIntValue());
             else p.skipChildren();
           }
           continue;
         }
-        if (!"clips".equals(field)) {
-          p.skipChildren();
-          continue;
-        }
-        while (p.nextToken() == JsonToken.FIELD_NAME) {
-          int id = Integer.parseInt(p.currentName());
-          p.nextToken(); // clip object
-          while (p.nextToken() == JsonToken.FIELD_NAME) {
-            String key = p.currentName();
-            p.nextToken();
-            if ("names".equals(key) && p.currentToken() == JsonToken.START_ARRAY) {
-              List<String> list = new ArrayList<>();
-              while (p.nextToken() != JsonToken.END_ARRAY) list.add(p.getValueAsString(""));
-              out.put(id, list.toArray(new String[0]));
-            } else {
-              p.skipChildren();
-            }
-          }
-        }
+        p.skipChildren();
       }
     } catch (IOException | RuntimeException e) {
-      log.warn("Cannot read the clip names of {}: {}", json, e.getMessage());
+      log.warn("Cannot read the text fields of {}: {}", json, e.getMessage());
     }
-    return new SceneInfo(out, texts);
+    return texts;
   }
 
   /** Draws object {@code id} at {@code frame}, {@code hook} deciding for its named children. */
   void draw(ScScene scene, int id, int frame, Affine2 transform, Color tint, Hook hook) {
     if (scene == null || id < 0) return;
     stack[0].set(transform);
+    if (!measuring && state != null) state.place(stack[0]);
     float[] m = muls[0];
     m[0] = tint.r;
     m[1] = tint.g;
@@ -432,6 +427,11 @@ final class HudArt implements Disposable {
     float packed =
         Color.toFloatBits(
             Math.min(1f, mul[0]) * a, Math.min(1f, mul[1]) * a, Math.min(1f, mul[2]) * a, a);
+    if (state != null && sweepPieces == null) {
+      setBlend(blend);
+      setAdd(add[0], add[1], add[2]);
+      if (state.shape(texture, c, m, packed)) return;
+    }
     float[] uv = c.uv();
     for (int i = 0; i < n; i++) {
       float x = xy[i * 2];
@@ -534,11 +534,15 @@ final class HudArt implements Disposable {
   }
 
   private void setAdd(float r, float g, float b) {
-    if (shader == null) return;
+    if (shader == null && state == null) return;
     r = Math.min(1f, r);
     g = Math.min(1f, g);
     b = Math.min(1f, b);
     if (r == addR && g == addG && b == addB) return;
+    if (state != null) {
+      state.add(addR = r, addG = g, addB = b);
+      return;
+    }
     batch.flush();
     addR = r;
     addG = g;
